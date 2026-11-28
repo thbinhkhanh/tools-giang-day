@@ -2059,8 +2059,6 @@ useEffect(() => {
 
       {/* THANH ĐIỀU KHIỂN CỐ ĐỊNH CUỐI MÀN HÌNH */}
 
-      {/* THANH ĐIỀU KHIỂN CỐ ĐỊNH CUỐI MÀN HÌNH */}
-
       <Box
         sx={{
           position: "fixed",

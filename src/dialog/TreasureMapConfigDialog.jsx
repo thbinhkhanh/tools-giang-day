@@ -5,7 +5,6 @@ import {
   Dialog,
   DialogTitle,
   DialogContent,
-  DialogActions,
   Box,
   Typography,
   Button,
@@ -24,7 +23,11 @@ import SchoolRoundedIcon from "@mui/icons-material/SchoolRounded";
 import SettingsRoundedIcon from "@mui/icons-material/SettingsRounded";
 import AddRoundedIcon from "@mui/icons-material/AddRounded";
 
-import ThemePreviewDialog from "../dialog/ThemePreviewDialog";
+//import ThemePreviewDialog from "../dialog/ThemePreviewDialog";
+import tropicalMap from "../assets/maps/tropical-map.png";
+import arcticMap from "../assets/maps/arctic-map.png";
+import desertMap from "../assets/maps/desert-map.png";
+import volcanoMap from "../assets/maps/volcano-map.png";
 
 import {
   doc,
@@ -45,6 +48,7 @@ export const MAP_THEMES = {
     description: "Khám phá hòn đảo xanh",
     color: "#0ea5e9",
     light: "#e0f2fe",
+    image: tropicalMap,
   },
   arctic: {
     name: "Vương Quốc Băng Giá",
@@ -52,6 +56,7 @@ export const MAP_THEMES = {
     description: "Chinh phục miền băng tuyết",
     color: "#6366f1",
     light: "#eef2ff",
+    image: arcticMap,
   },
   desert: {
     name: "Sa Mạc Kim Tự Tháp",
@@ -59,6 +64,7 @@ export const MAP_THEMES = {
     description: "Tìm kho báu giữa sa mạc",
     color: "#d97706",
     light: "#fef3c7",
+    image: desertMap,
   },
   volcano: {
     name: "Đảo Núi Lửa Thần",
@@ -66,6 +72,7 @@ export const MAP_THEMES = {
     description: "Vượt thử thách núi lửa",
     color: "#e11d48",
     light: "#ffe4e6",
+    image: volcanoMap,
   },
 };
 
@@ -105,8 +112,7 @@ export default function TreasureMapConfigDialog({
   const [draftStageCount, setDraftStageCount] = useState(stageCount);
   const [draftMode, setDraftMode] = useState(mode);
 
-  const [previewThemeId, setPreviewThemeId] = useState(null);
-
+  //const [previewThemeId, setPreviewThemeId] = useState(null);
   const [savingConfig, setSavingConfig] = useState(false);
 
   const [snackbar, setSnackbar] = useState({
@@ -138,7 +144,7 @@ export default function TreasureMapConfigDialog({
   };
 
   // ====================================================
-  // ĐỒNG BỘ CẤU HÌNH TỪ TRANG TRÒ CHƠI
+  // ĐỒNG BỘ CẤU HÌNH
   // ====================================================
 
   useEffect(() => {
@@ -158,7 +164,7 @@ export default function TreasureMapConfigDialog({
   }, [open, themeId, stageCount, mode]);
 
   // ====================================================
-  // TỰ ĐỘNG LƯU CẤU HÌNH VÀO USERS/{username}
+  // LƯU CẤU HÌNH FIRESTORE
   // ====================================================
 
   const saveGameConfig = async (nextConfig) => {
@@ -214,7 +220,7 @@ export default function TreasureMapConfigDialog({
   };
 
   // ====================================================
-  // CHỌN BẢN ĐỒ - CẬP NHẬT NGAY
+  // CHỌN BẢN ĐỒ
   // ====================================================
 
   const handleSelectTheme = async (nextThemeId) => {
@@ -234,7 +240,7 @@ export default function TreasureMapConfigDialog({
   };
 
   // ====================================================
-  // CHỌN CHẾ ĐỘ CHƠI - CẬP NHẬT NGAY
+  // CHỌN CHẾ ĐỘ CHƠI
   // ====================================================
 
   const handleSelectMode = async (nextMode) => {
@@ -254,7 +260,7 @@ export default function TreasureMapConfigDialog({
   };
 
   // ====================================================
-  // THAY ĐỔI SỐ CHẶNG - CẬP NHẬT NGAY
+  // THAY ĐỔI SỐ CHẶNG
   // ====================================================
 
   const handleStageCountChange = async (nextCount) => {
@@ -297,7 +303,7 @@ export default function TreasureMapConfigDialog({
               sm: "900px",
             },
             maxWidth: "900px",
-            borderRadius: { xs: 3, sm: 3 },
+            borderRadius: 3,
             overflow: "hidden",
             maxHeight: "94vh",
           },
@@ -384,63 +390,85 @@ export default function TreasureMapConfigDialog({
                     onClick={() => handleSelectTheme(key)}
                     elevation={0}
                     sx={{
-                      p: { xs: 1, sm: 1.2 },
-                      textAlign: "center",
                       cursor: "pointer",
                       borderRadius: 2,
+                      overflow: "hidden",
+                      minWidth: 0,
                       border: selected
                         ? `2px solid ${item.color}`
                         : "1px solid #e2e8f0",
-                      backgroundColor: selected
-                        ? item.light
-                        : "#fff",
-                      transition: "0.2s",
-                      minWidth: 0,
+                      bgcolor: selected ? item.light : "#fff",
+                      transition: "all 0.2s",
                       "&:hover": {
                         borderColor: item.color,
                         transform: "translateY(-2px)",
                       },
                     }}
                   >
-                    <Typography fontSize={{ xs: 26, sm: 30 }}>
-                      {item.emoji}
-                    </Typography>
+                    {/* ẢNH BẢN ĐỒ */}
 
-                    <Typography
-                      fontSize={{ xs: 11, sm: 12 }}
-                      fontWeight={800}
-                      sx={{ lineHeight: 1.35, mt: 0.5 }}
-                    >
-                      {item.name}
-                    </Typography>
-
-                    <Button
-                      size="small"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setPreviewThemeId(key);
-                      }}
+                    <Box
                       sx={{
-                        mt: 0.5,
-                        minWidth: 0,
-                        fontSize: 11,
-                        textTransform: "none",
+                        width: "100%",
+                        height: { xs: 90, sm: 110 },
+                        overflow: "hidden",
+                        bgcolor: "#e2e8f0",
                       }}
                     >
-                      Xem trước
-                    </Button>
-
-                    {selected && (
-                      <CheckCircleRoundedIcon
+                      <Box
+                        component="img"
+                        src={item.image}
+                        alt={item.name}
+                        onError={(event) => {
+                          console.error(
+                            "Lỗi tải ảnh bản đồ:",
+                            item.image
+                          );
+                          event.currentTarget.style.display = "none";
+                        }}
                         sx={{
                           display: "block",
-                          mx: "auto",
-                          color: item.color,
-                          fontSize: 18,
-                          mt: 0.2,
+                          width: "100%",
+                          height: "100%",
+                          objectFit: "cover",
                         }}
                       />
-                    )}
+                    </Box>
+
+                    {/* TÊN BẢN ĐỒ */}
+
+                    <Box
+                      sx={{
+                        p: 1,
+                        textAlign: "center",
+                      }}
+                    >
+                      <Typography
+                        fontSize={{ xs: 11, sm: 12 }}
+                        fontWeight={800}
+                        sx={{
+                          lineHeight: 1.35,
+                          minHeight: 32,
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                        }}
+                      >
+                        {item.emoji} {item.name}
+                      </Typography>
+
+                      {selected && (
+                        <CheckCircleRoundedIcon
+                          sx={{
+                            display: "block",
+                            mx: "auto",
+                            color: item.color,
+                            fontSize: 18,
+                            mt: 0.2,
+                          }}
+                        />
+                      )}
+                    </Box>
                   </Paper>
                 );
               })}
@@ -768,8 +796,6 @@ export default function TreasureMapConfigDialog({
             </Box>
           </Paper>
         </DialogContent>
-
-        {/* FOOTER */}
       </Dialog>
 
       {/* THÔNG BÁO */}
@@ -799,7 +825,7 @@ export default function TreasureMapConfigDialog({
 
       {/* XEM TRƯỚC BẢN ĐỒ */}
 
-      <ThemePreviewDialog
+      {/*<ThemePreviewDialog
         open={Boolean(previewThemeId)}
         themeId={previewThemeId}
         theme={MAP_THEMES[previewThemeId]}
@@ -810,7 +836,7 @@ export default function TreasureMapConfigDialog({
           }
           setPreviewThemeId(null);
         }}
-      />
+      />*/}
     </>
   );
 }

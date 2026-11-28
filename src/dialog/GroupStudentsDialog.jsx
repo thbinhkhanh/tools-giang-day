@@ -3,6 +3,7 @@ import React, {
   useEffect,
   useState,
   useContext,
+  useRef,
 } from "react";
 
 import { StudentContext } from "../context/StudentContext";
@@ -20,15 +21,25 @@ import {
   IconButton,
   Fade,
   Stack,
+  Snackbar,
+  Alert,
+  CircularProgress,
 } from "@mui/material";
 
-import { doc, getDoc } from "firebase/firestore";
+import {
+  doc,
+  getDoc,
+  setDoc,
+  serverTimestamp,
+} from "firebase/firestore";
+
 import { db } from "../firebase";
 
 import GroupsRoundedIcon from "@mui/icons-material/GroupsRounded";
 import ShuffleRoundedIcon from "@mui/icons-material/ShuffleRounded";
 import CloseRoundedIcon from "@mui/icons-material/CloseRounded";
 import AutoAwesomeRoundedIcon from "@mui/icons-material/AutoAwesomeRounded";
+import SaveRoundedIcon from "@mui/icons-material/SaveRounded";
 
 // XÁO TRỘN DANH SÁCH
 const shuffleArray = (array) => {
@@ -42,8 +53,17 @@ const shuffleArray = (array) => {
   return result;
 };
 
+// LẤY TÊN HỌC SINH
 const getStudentName = (student) =>
   student?.hoVaTen || student?.ten || "Chưa có tên";
+
+// TẠO KEY LỚP HỌC
+const getClassKey = (className) =>
+  String(className || "")
+    .trim()
+    .replace(/\./g, "_")
+    .replace(/\//g, "_")
+    .replace(/\s+/g, "_");
 
 // MÀU SẮC CÁC NHÓM
 const groupColors = [
@@ -79,6 +99,32 @@ const groupColors = [
   },
 ];
 
+// KHÔI PHỤC HỌC SINH THEO DANH SÁCH HIỆN TẠI
+const restoreStudent = (savedStudent, students) => {
+  const savedId = String(savedStudent?.maDinhDanh || "").trim();
+
+  const currentStudent = students.find((student) => {
+    const currentId = String(student?.maDinhDanh || "").trim();
+
+    if (savedId && currentId) {
+      return savedId === currentId;
+    }
+
+    return (
+      getStudentName(student).trim() ===
+      getStudentName(savedStudent).trim()
+    );
+  });
+
+  return (
+    currentStudent || {
+      maDinhDanh: savedStudent?.maDinhDanh || "",
+      hoVaTen: getStudentName(savedStudent),
+      stt: savedStudent?.stt ?? "",
+    }
+  );
+};
+
 export default function GroupStudentsDialog({
   open,
   onClose,
@@ -89,34 +135,54 @@ export default function GroupStudentsDialog({
   const { getUploadedStudents } = useContext(StudentContext);
 
   const [selectedClass, setSelectedClass] = useState(className);
-  const [loadingStudents, setLoadingStudents] = useState(false);
+  const [currentUsername, setCurrentUsername] = useState("");
 
-  // LẤY LỚP ĐANG CHỌN TỪ FIRESTORE
+  const [loadingStudents, setLoadingStudents] = useState(false);
+  const [loadingGroups, setLoadingGroups] = useState(false);
+  const [savingGroups, setSavingGroups] = useState(false);
+
+  const [groupCount, setGroupCount] = useState(4);
+  const [groups, setGroups] = useState([]);
+
+  const [snackbar, setSnackbar] = useState({
+    open: false,
+    message: "",
+    severity: "success",
+  });
+
+  // ĐÁNH DẤU ĐÃ TẢI NHÓM CHO LỚP HIỆN TẠI
+  const loadedGroupKeyRef = useRef("");
+
+  // LẤY TÀI KHOẢN ĐĂNG NHẬP
   useEffect(() => {
     if (!open) return;
 
     let cancelled = false;
 
-    const loadSelectedClass = async () => {
+    const loadUser = async () => {
       try {
         const currentUser = JSON.parse(
           localStorage.getItem("tools_user") || "null"
         );
 
-        const currentUsername = String(
+        const usernameValue = String(
           username || currentUser?.username || ""
         )
           .trim()
           .toLowerCase();
 
-        if (!currentUsername) {
+        if (cancelled) return;
+
+        setCurrentUsername(usernameValue);
+
+        if (!usernameValue) {
           setSelectedClass("");
           return;
         }
 
         setLoadingStudents(true);
 
-        const userRef = doc(db, "USERS", currentUsername);
+        const userRef = doc(db, "USERS", usernameValue);
         const userSnap = await getDoc(userRef);
 
         if (cancelled) return;
@@ -125,31 +191,36 @@ export default function GroupStudentsDialog({
           const userData = userSnap.data();
 
           setSelectedClass(
-            String(userData.lopDangChon || "").trim()
+            String(userData.lopDangChon || className || "").trim()
           );
         } else {
-          setSelectedClass("");
+          setSelectedClass(String(className || "").trim());
         }
       } catch (error) {
-        console.error("Lỗi lấy lớp đang chọn:", error);
+        console.error("Lỗi lấy thông tin tài khoản:", error);
 
-        if (!cancelled) setSelectedClass("");
+        if (!cancelled) {
+          setSelectedClass(String(className || "").trim());
+        }
       } finally {
-        if (!cancelled) setLoadingStudents(false);
+        if (!cancelled) {
+          setLoadingStudents(false);
+        }
       }
     };
 
-    loadSelectedClass();
+    // Không xóa groups ở đây để tránh giao diện chớp rồi mất
+    loadUser();
 
     return () => {
       cancelled = true;
     };
-  }, [open, username]);
+  }, [open, username, className]);
 
-  // LẤY HỌC SINH THEO LỚP ĐANG CHỌN
+  // LẤY HỌC SINH THEO LỚP
   const contextStudents =
-    username && selectedClass
-      ? getUploadedStudents(username, selectedClass)
+    currentUsername && selectedClass
+      ? getUploadedStudents(currentUsername, selectedClass)
       : null;
 
   const students = Array.isArray(contextStudents)
@@ -158,177 +229,429 @@ export default function GroupStudentsDialog({
       ? propStudents
       : [];
 
-  const [groupCount, setGroupCount] = useState(4);
-  const [groups, setGroups] = useState([]);
+  const hasStudents = Array.isArray(students) && students.length > 0;
 
-  const maxGroups = Math.max(
+  // GIỚI HẠN SỐ NHÓM
+  const maxGroupsValue = Math.max(
     2,
     Math.min(12, students.length || 12)
   );
+
+  // TẠO KHÓA LƯU THEO TÀI KHOẢN VÀ LỚP
+  const groupDocumentKey = selectedClass
+    ? getClassKey(selectedClass)
+    : "";
+
+  // TẢI NHÓM ĐÃ LƯU TỪ FIRESTORE
+  useEffect(() => {
+    if (
+      !open ||
+      !currentUsername ||
+      !selectedClass ||
+      !groupDocumentKey ||
+      loadingStudents ||
+      !hasStudents
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+
+    const loadKey = `${currentUsername}_${groupDocumentKey}`;
+
+    if (loadedGroupKeyRef.current === loadKey) {
+      return;
+    }
+
+    const loadSavedGroups = async () => {
+      setLoadingGroups(true);
+
+      try {
+        const groupRef = doc(
+          db,
+          "USERS",
+          currentUsername,
+          "NHOM_HOC_SINH",
+          groupDocumentKey
+        );
+
+        const groupSnap = await getDoc(groupRef);
+
+        if (cancelled) return;
+
+        if (!groupSnap.exists()) {
+          setGroups([]);
+          loadedGroupKeyRef.current = loadKey;
+          return;
+        }
+
+        const data = groupSnap.data();
+
+        const savedGroups = Array.isArray(data.groups)
+          ? data.groups
+          : [];
+
+        let restoredGroups = [];
+
+        // HỖ TRỢ CẤU TRÚC CŨ VÀ MỚI
+        const isOldFormat =
+          savedGroups.length > 0 &&
+          Array.isArray(savedGroups[0]);
+
+        if (isOldFormat) {
+          restoredGroups = savedGroups.map((group) =>
+            (Array.isArray(group) ? group : []).map(
+              (savedStudent) =>
+                restoreStudent(savedStudent, students)
+            )
+          );
+        } else {
+          const savedCount = Number(data.groupCount) || 0;
+
+          const maxGroupIndex = savedGroups.reduce(
+            (max, student) => {
+              const index = Number(student?.groupIndex);
+
+              return Number.isInteger(index)
+                ? Math.max(max, index)
+                : max;
+            },
+            -1
+          );
+
+          const totalGroups = Math.max(
+            savedCount,
+            maxGroupIndex + 1
+          );
+
+          restoredGroups = Array.from(
+            { length: totalGroups },
+            () => []
+          );
+
+          savedGroups.forEach((savedStudent) => {
+            const index = Number(savedStudent?.groupIndex);
+
+            if (
+              Number.isInteger(index) &&
+              index >= 0 &&
+              index < totalGroups
+            ) {
+              restoredGroups[index].push(
+                restoreStudent(savedStudent, students)
+              );
+            }
+          });
+        }
+
+        if (cancelled) return;
+
+        setGroups(restoredGroups);
+
+        const savedCount =
+          Number(data.groupCount) || restoredGroups.length;
+
+        if (savedCount >= 2) {
+          setGroupCount(
+            Math.min(savedCount, maxGroupsValue)
+          );
+        } else if (restoredGroups.length >= 2) {
+          setGroupCount(
+            Math.min(restoredGroups.length, maxGroupsValue)
+          );
+        }
+
+        // Chỉ đánh dấu đã tải sau khi xử lý thành công
+        loadedGroupKeyRef.current = loadKey;
+
+        console.log(
+          `Đã tải nhóm lớp ${selectedClass}:`,
+          restoredGroups
+        );
+      } catch (error) {
+        console.error("Lỗi tải nhóm đã lưu:", error);
+
+        if (!cancelled) {
+          setSnackbar({
+            open: true,
+            message: "Không thể tải nhóm đã lưu.",
+            severity: "error",
+          });
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingGroups(false);
+        }
+      }
+    };
+
+    loadSavedGroups();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    open,
+    currentUsername,
+    selectedClass,
+    groupDocumentKey,
+    loadingStudents,
+    hasStudents,
+  ]);
 
   // CHIA NHÓM NGẪU NHIÊN
   const handleCreateGroups = () => {
     if (!students.length) return;
 
+    const actualGroupCount = Math.min(
+      groupCount,
+      students.length
+    );
+
     const shuffled = shuffleArray(students);
 
     const result = Array.from(
-      { length: groupCount },
+      { length: actualGroupCount },
       () => []
     );
 
     shuffled.forEach((student, index) => {
-      result[index % groupCount].push(student);
+      result[index % actualGroupCount].push(student);
     });
 
     setGroups(result);
   };
 
-  // RESET KHI MỞ DIALOG
-  useEffect(() => {
-    if (open) {
-      setGroups([]);
-
-      setGroupCount((prev) =>
-        Math.min(prev, maxGroups)
-      );
+  // LƯU NHÓM VÀO FIRESTORE
+  const handleSaveGroups = async () => {
+    if (!currentUsername) {
+      setSnackbar({
+        open: true,
+        message: "Không xác định được tài khoản đăng nhập.",
+        severity: "error",
+      });
+      return;
     }
-  }, [open, maxGroups]);
+
+    if (!selectedClass) {
+      setSnackbar({
+        open: true,
+        message: "Vui lòng chọn lớp trước khi lưu nhóm.",
+        severity: "warning",
+      });
+      return;
+    }
+
+    if (!groups.length) {
+      setSnackbar({
+        open: true,
+        message: "Chưa có kết quả chia nhóm để lưu.",
+        severity: "warning",
+      });
+      return;
+    }
+
+    setSavingGroups(true);
+
+    try {
+      const classKey = getClassKey(selectedClass);
+
+      const groupRef = doc(
+        db,
+        "USERS",
+        currentUsername,
+        "NHOM_HOC_SINH",
+        classKey
+      );
+
+      /*
+       * QUAN TRỌNG:
+       * Firestore KHÔNG HỖ TRỢ MẢNG LỒNG MẢNG.
+       *
+       * Chuyển groups thành mảng phẳng.
+       * groupIndex dùng để xác định học sinh thuộc nhóm nào.
+       */
+
+      const safeGroups = groups.flatMap(
+        (group, groupIndex) =>
+          group.map((student) => ({
+            groupIndex,
+            maDinhDanh: student.maDinhDanh || "",
+            hoVaTen: getStudentName(student),
+            stt: student.stt ?? "",
+          }))
+      );
+
+      await setDoc(
+        groupRef,
+        {
+          username: currentUsername,
+          lop: selectedClass,
+          groupCount: groups.length,
+          groups: safeGroups,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+
+      setSnackbar({
+        open: true,
+        message: `Đã lưu ${groups.length} nhóm của lớp ${selectedClass}.`,
+        severity: "success",
+      });
+
+      console.log("Đã lưu nhóm:", safeGroups);
+    } catch (error) {
+      console.error("Lỗi lưu nhóm:", error);
+
+      setSnackbar({
+        open: true,
+        message: "Lưu nhóm thất bại. Vui lòng thử lại.",
+        severity: "error",
+      });
+    } finally {
+      setSavingGroups(false);
+    }
+  };
+
+  // ĐÓNG THÔNG BÁO
+  const handleCloseSnackbar = () => {
+    setSnackbar((prev) => ({
+      ...prev,
+      open: false,
+    }));
+  };
 
   const handleClose = () => {
     onClose?.();
   };
 
   return (
-    <Dialog
-      open={open}
-      onClose={(event, reason) => {
-        if (
-          reason === "backdropClick" ||
-          reason === "escapeKeyDown"
-        ) {
-          return;
-        }
+    <>
+      <Dialog
+        open={open}
+        onClose={(event, reason) => {
+          if (
+            reason === "backdropClick" ||
+            reason === "escapeKeyDown"
+          ) {
+            return;
+          }
 
-        handleClose();
-      }}
-      disableEscapeKeyDown
-      fullWidth
-      maxWidth={false}
-      sx={{
-        "& .MuiDialog-container": {
-          alignItems: "center",
-        },
-        "& .MuiDialog-paper": {
-          margin: { xs: "8px", sm: "32px" },
-        },
-      }}
-      TransitionComponent={Fade}
-      PaperProps={{
-        sx: {
-          borderRadius: { xs: 4, sm: 4 },
-          overflow: "hidden",
-          background: "#fff",
-          boxShadow: "0 25px 80px rgba(15,23,42,.25)",
-          position: "relative",
-
-          width: {
-            xs: "calc(100vw - 16px)",
-            sm: "calc(100% - 64px)",
-          },
-
-          maxWidth: {
-            xs: "calc(100vw - 16px)",
-            sm: "1100px",
-          },
-
-          height: { xs: "96%", sm: "94%" },
-          maxHeight: { xs: "96%", sm: "94%" },
-
-          display: "flex",
-          flexDirection: "column",
-        },
-      }}
-    >
-      {/* HEADER */}
-      <Box
+          handleClose();
+        }}
+        disableEscapeKeyDown
+        fullWidth
+        maxWidth={false}
         sx={{
-          px: 2.5,
-          py: 2,
-          color: "#fff",
-          background:
-            "linear-gradient(115deg, #101B3C 0%, #173B82 55%, #087DB5 100%)",
-          display: "flex",
-          alignItems: "center",
-          gap: 1.5,
+          "& .MuiDialog-container": {
+            alignItems: "center",
+          },
+          "& .MuiDialog-paper": {
+            margin: { xs: "8px", sm: "32px" },
+          },
+        }}
+        TransitionComponent={Fade}
+        PaperProps={{
+          sx: {
+            borderRadius: 4,
+            overflow: "hidden",
+            background: "#fff",
+            boxShadow: "0 25px 80px rgba(15,23,42,.25)",
+            position: "relative",
+            width: {
+              xs: "calc(100vw - 16px)",
+              sm: "calc(100% - 64px)",
+            },
+            maxWidth: {
+              xs: "calc(100vw - 16px)",
+              sm: "1100px",
+            },
+            height: { xs: "96%", sm: "94%" },
+            maxHeight: { xs: "96%", sm: "94%" },
+            display: "flex",
+            flexDirection: "column",
+          },
         }}
       >
+        {/* HEADER */}
         <Box
           sx={{
-            width: 44,
-            height: 44,
-            borderRadius: 2.5,
-            bgcolor: "rgba(56,189,248,0.18)",
-            border: "1px solid rgba(125,211,252,0.25)",
+            px: 2.5,
+            py: 2,
+            color: "#fff",
+            background:
+              "linear-gradient(115deg, #101B3C 0%, #173B82 55%, #087DB5 100%)",
             display: "flex",
             alignItems: "center",
-            justifyContent: "center",
+            gap: 1.5,
           }}
         >
-          <GroupsRoundedIcon
-            sx={{ fontSize: 27, color: "#7DD3FC" }}
-          />
+          <Box
+            sx={{
+              width: 44,
+              height: 44,
+              borderRadius: 2.5,
+              bgcolor: "rgba(56,189,248,0.18)",
+              border: "1px solid rgba(125,211,252,0.25)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <GroupsRoundedIcon
+              sx={{ fontSize: 27, color: "#7DD3FC" }}
+            />
+          </Box>
+
+          <Box flex={1}>
+            <Typography
+              fontWeight={900}
+              fontSize={18}
+              letterSpacing={0.3}
+            >
+              CHIA NHÓM HỌC SINH
+            </Typography>
+
+            <Typography
+              fontSize={12}
+              sx={{ opacity: 0.9 }}
+            >
+              Xáo trộn ngẫu nhiên và phân chia đồng đều
+            </Typography>
+          </Box>
+
+          <IconButton
+            onClick={handleClose}
+            sx={{
+              color: "#fff",
+              bgcolor: "rgba(56,189,248,0.16)",
+              "&:hover": {
+                bgcolor: "rgba(56,189,248,0.3)",
+              },
+            }}
+          >
+            <CloseRoundedIcon />
+          </IconButton>
         </Box>
 
-        <Box flex={1}>
-          <Typography
-            fontWeight={900}
-            fontSize={18}
-            letterSpacing={0.3}
-          >
-            CHIA NHÓM HỌC SINH
-          </Typography>
-
-          <Typography
-            fontSize={12}
-            sx={{ opacity: 0.9 }}
-          >
-            Xáo trộn ngẫu nhiên và phân chia đồng đều
-          </Typography>
-        </Box>
-
-        <IconButton
-          onClick={handleClose}
+        <DialogContent
           sx={{
-            color: "#fff",
-            bgcolor: "rgba(56,189,248,0.16)",
-            "&:hover": {
-              bgcolor: "rgba(56,189,248,0.3)",
-            },
+            px: { xs: 1.5, sm: 3 },
+            py: { xs: 1, sm: 1.5 },
+            background:
+              "linear-gradient(180deg,#f8fbff 0%,#ffffff 100%)",
+            display: "flex",
+            flexDirection: "column",
+            gap: { xs: 1, sm: 1.5 },
+            flex: "1 1 0",
+            minHeight: 0,
+            overflowY: "auto",
+            overflowX: "hidden",
           }}
         >
-          <CloseRoundedIcon />
-        </IconButton>
-      </Box>
-
-      <DialogContent
-        sx={{
-          px: { xs: 1.5, sm: 3 },
-          py: { xs: 1, sm: 1.5 },
-          background:
-            "linear-gradient(180deg,#f8fbff 0%,#ffffff 100%)",
-          display: "flex",
-          flexDirection: "column",
-          gap: { xs: 1, sm: 1.5 },
-          flex: "1 1 0",
-          minHeight: 0,
-          overflowY: "auto",
-          overflowX: "hidden",
-        }}
-      >
-        {/* THÔNG TIN SĨ SỐ */}
-        <Grid container spacing={1.5} sx={{ mb: 2.5 }}>
-          <Grid container spacing={1} sx={{ mb: 1.5 }}>
+          {/* THÔNG TIN SĨ SỐ */}
+          <Grid container spacing={1.5} sx={{ mb: 2.5 }}>
             {/* LỚP ĐANG CHỌN */}
             <Grid item xs={4}>
               <Paper
@@ -399,7 +722,7 @@ export default function GroupStudentsDialog({
               </Paper>
             </Grid>
 
-            {/* SỐ NHÓM DỰ KIẾN */}
+            {/* SỐ NHÓM */}
             <Grid item xs={4}>
               <Paper
                 elevation={0}
@@ -421,7 +744,7 @@ export default function GroupStudentsDialog({
                   color="#C2410C"
                   lineHeight={1.2}
                 >
-                  {groupCount}
+                  {groups.length || groupCount}
                 </Typography>
 
                 <Typography
@@ -429,368 +752,448 @@ export default function GroupStudentsDialog({
                   fontWeight={700}
                   color="#C2410C"
                 >
-                  SỐ NHÓM DỰ KIẾN
+                  SỐ NHÓM
                 </Typography>
               </Paper>
             </Grid>
           </Grid>
-        </Grid>
 
-        {/* ĐIỀU CHỈNH SỐ NHÓM */}
-        <Paper
-          elevation={0}
-          sx={{
-            p: 2,
-            borderRadius: 3,
-            border: "1px solid #E2E8F0",
-            bgcolor: "#fff",
-            mb: 2,
-            mt: -2,
-          }}
-        >
-          <Stack
-            direction="row"
-            alignItems="center"
-            justifyContent="space-between"
-            mb={1}
-          >
-            <Typography
-              fontWeight={800}
-              fontSize={14}
-              color="#334155"
-            >
-              SỐ NHÓM MUỐN CHIA
-            </Typography>
-
-            <Chip
-              label={`${groupCount} nhóm`}
-              sx={{
-                fontWeight: 800,
-                color: "#1D4ED8",
-                bgcolor: "#DBEAFE",
-                border: "1px solid #BFDBFE",
-              }}
-            />
-          </Stack>
-
-          <Slider
-            value={groupCount}
-            onChange={(_, value) => {
-              setGroupCount(value);
-              setGroups([]);
-            }}
-            min={2}
-            max={maxGroups}
-            marks
-            step={1}
-            valueLabelDisplay="auto"
+          {/* ĐIỀU CHỈNH SỐ NHÓM */}
+          <Paper
+            elevation={0}
             sx={{
-              color: "#2563EB",
-              mt: 1,
-              "& .MuiSlider-thumb": {
-                width: 19,
-                height: 19,
-                boxShadow:
-                  "0 0 0 5px rgba(37,99,235,0.12)",
-              },
-              "& .MuiSlider-rail": {
-                opacity: 0.2,
-              },
+              p: 2,
+              borderRadius: 3,
+              border: "1px solid #E2E8F0",
+              bgcolor: "#fff",
+              mb: 2,
+              mt: -2,
             }}
-          />
-
-          <Typography
-            fontSize={12}
-            color="text.secondary"
-            textAlign="center"
           >
-            Kéo thanh trượt để chọn số nhóm từ 2 đến {maxGroups}
-          </Typography>
-        </Paper>
-
-        {/* NÚT CHIA NHÓM */}
-        <Button
-          fullWidth
-          variant="contained"
-          startIcon={<ShuffleRoundedIcon />}
-          onClick={handleCreateGroups}
-          disabled={!students.length}
-          sx={{
-            py: 1.5,
-            borderRadius: 2.5,
-            fontWeight: 900,
-            fontSize: 14,
-            letterSpacing: 0.3,
-            color: "#fff",
-            background:
-              "linear-gradient(90deg, #2563EB, #0EA5E9)",
-            boxShadow: "0 4px 12px rgba(37,99,235,0.3)",
-            "&:hover": {
-              background:
-                "linear-gradient(90deg, #1D4ED8, #0284C7)",
-              boxShadow:
-                "0 6px 16px rgba(37,99,235,0.4)",
-            },
-            "&.Mui-disabled": {
-              color: "#FFFFFF",
-              background: "#94A3B8",
-            },
-          }}
-        >
-          XÁO TRỘN VÀ CHIA NHÓM
-        </Button>
-
-        {/* KẾT QUẢ CHIA NHÓM */}
-        {groups.length > 0 && (
-          <Box sx={{ mt: 2.5 }}>
             <Stack
               direction="row"
               alignItems="center"
-              spacing={1}
-              mb={1.5}
+              justifyContent="space-between"
+              mb={1}
             >
-              <AutoAwesomeRoundedIcon
-                sx={{ color: "#2563EB" }}
-              />
-
               <Typography
-                fontWeight={900}
-                fontSize={15}
-                color="#0F172A"
+                fontWeight={800}
+                fontSize={14}
+                color="#334155"
               >
-                KẾT QUẢ CHIA NHÓM
+                SỐ NHÓM MUỐN CHIA
               </Typography>
 
               <Chip
-                size="small"
-                label={`${students.length} học sinh`}
+                label={`${groupCount} nhóm`}
                 sx={{
-                  ml: "auto !important",
-                  fontWeight: 700,
-                  bgcolor: "#DBEAFE",
+                  fontWeight: 800,
                   color: "#1D4ED8",
+                  bgcolor: "#DBEAFE",
+                  border: "1px solid #BFDBFE",
                 }}
               />
             </Stack>
 
-            {/* DANH SÁCH NHÓM - CHIỀU RỘNG CỐ ĐỊNH */}
-            <Box
-              sx={{
-                display: "grid",
-
-                // Màn hình nhỏ: mỗi hàng một nhóm
-                // Desktop: mỗi thẻ rộng cố định 320px
-                gridTemplateColumns: {
-                  xs: "minmax(0, 1fr)",
-                  sm: "repeat(auto-fill, 230px)",
-                },
-
-                justifyContent: "center",
-                gap: 2,
-                width: "100%",
-                minWidth: 0,
+            <Slider
+              value={Math.min(groupCount, maxGroupsValue)}
+              onChange={(_, value) => {
+                setGroupCount(value);
+                setGroups([]);
               }}
+              min={2}
+              max={maxGroupsValue}
+              marks
+              step={1}
+              valueLabelDisplay="auto"
+              sx={{
+                color: "#2563EB",
+                mt: 1,
+                "& .MuiSlider-thumb": {
+                  width: 19,
+                  height: 19,
+                  boxShadow:
+                    "0 0 0 5px rgba(37,99,235,0.12)",
+                },
+                "& .MuiSlider-rail": {
+                  opacity: 0.2,
+                },
+              }}
+            />
+
+            <Typography
+              fontSize={12}
+              color="text.secondary"
+              textAlign="center"
             >
-              {groups.map((group, index) => {
-                const color =
-                  groupColors[index % groupColors.length];
+              Kéo thanh trượt để chọn số nhóm từ 2 đến{" "}
+              {maxGroupsValue}
+            </Typography>
+          </Paper>
 
-                return (
-                  <Paper
-                    key={index}
-                    elevation={0}
+          {/* NÚT CHIA NHÓM */}
+          <Button
+            fullWidth
+            variant="contained"
+            startIcon={<ShuffleRoundedIcon />}
+            onClick={handleCreateGroups}
+            disabled={!students.length || loadingStudents}
+            sx={{
+              py: 1.5,
+              borderRadius: 2.5,
+              fontWeight: 900,
+              fontSize: 14,
+              letterSpacing: 0.3,
+              color: "#fff",
+              textTransform: "none",
+              background:
+                "linear-gradient(90deg, #2563EB, #0EA5E9)",
+              boxShadow: "0 4px 12px rgba(37,99,235,0.3)",
+              "&:hover": {
+                background:
+                  "linear-gradient(90deg, #1D4ED8, #0284C7)",
+                boxShadow:
+                  "0 6px 16px rgba(37,99,235,0.4)",
+              },
+              "&.Mui-disabled": {
+                color: "#FFFFFF",
+                background: "#94A3B8",
+              },
+            }}
+          >
+            XÁO TRỘN VÀ CHIA NHÓM
+          </Button>
+
+          {/* ĐANG TẢI NHÓM */}
+          {loadingGroups && (
+            <Stack
+              direction="row"
+              alignItems="center"
+              justifyContent="center"
+              spacing={1}
+              sx={{ mt: 2 }}
+            >
+              <CircularProgress size={17} />
+
+              <Typography fontSize={12} color="text.secondary">
+                Đang tải nhóm đã lưu...
+              </Typography>
+            </Stack>
+          )}
+
+          {/* KẾT QUẢ CHIA NHÓM */}
+          {groups.length > 0 && (
+            <Box sx={{ mt: 2.5 }}>
+              <Stack
+                direction={{ xs: "column", sm: "row" }}
+                alignItems={{ xs: "stretch", sm: "center" }}
+                spacing={1}
+                mb={1.5}
+              >
+                <Stack
+                  direction="row"
+                  alignItems="center"
+                  spacing={1}
+                >
+                  <AutoAwesomeRoundedIcon
+                    sx={{ color: "#2563EB" }}
+                  />
+
+                  <Typography
+                    fontWeight={900}
+                    fontSize={15}
+                    color="#0F172A"
+                  >
+                    KẾT QUẢ CHIA NHÓM
+                  </Typography>
+                </Stack>
+
+                <Box
+                  sx={{
+                    flex: 1,
+                    display: "flex",
+                    justifyContent: {
+                      xs: "flex-start",
+                      sm: "flex-end",
+                    },
+                    gap: 1,
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <Button
+                    variant="contained"
+                    size="small"
+                    startIcon={
+                      savingGroups ? (
+                        <CircularProgress
+                          size={15}
+                          color="inherit"
+                        />
+                      ) : (
+                        <SaveRoundedIcon />
+                      )
+                    }
+                    onClick={handleSaveGroups}
+                    disabled={savingGroups || loadingGroups}
                     sx={{
-                      p: 1.7,
-
-                      // Chiều rộng cố định
-                      width: "320px",
-                      maxWidth: "100%",
-                      minWidth: 0,
-
-                      height: "100%",
-                      minHeight: 210,
-                      boxSizing: "border-box",
-
-                      borderRadius: 2.5,
-                      border: `1px solid ${color.border}`,
-                      bgcolor: color.light,
-
-                      display: "flex",
-                      flexDirection: "column",
-
-                      transition: "all 0.2s ease",
-
+                      borderRadius: 2,
+                      px: 2,
+                      py: 0.7,
+                      fontWeight: 800,
+                      fontSize: 12,
+                      textTransform: "none",
+                      color: "#fff",
+                      background:
+                        "linear-gradient(90deg,#059669,#10B981)",
+                      boxShadow:
+                        "0 3px 9px rgba(5,150,105,.2)",
                       "&:hover": {
-                        transform: "translateY(-2px)",
-                        boxShadow:
-                          "0 5px 14px rgba(15,23,42,0.07)",
+                        background:
+                          "linear-gradient(90deg,#047857,#059669)",
                       },
                     }}
                   >
-                    {/* TIÊU ĐỀ NHÓM */}
-                    <Stack
-                      direction="row"
-                      justifyContent="space-between"
-                      alignItems="center"
-                      mb={1.2}
-                      sx={{ flexShrink: 0 }}
-                    >
-                      <Stack
-                        direction="row"
-                        alignItems="center"
-                        spacing={1}
-                      >
-                        <Box
-                          sx={{
-                            width: 30,
-                            height: 30,
-                            flexShrink: 0,
-                            borderRadius: 2,
-                            bgcolor: color.main,
-                            color: "#fff",
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            fontWeight: 900,
-                            fontSize: 14,
-                          }}
-                        >
-                          {index + 1}
-                        </Box>
+                    {savingGroups ? "Đang lưu..." : "LƯU NHÓM"}
+                  </Button>
+                </Box>
+              </Stack>
 
-                        <Typography
-                          fontWeight={900}
-                          color={color.main}
-                          fontSize={14}
-                        >
-                          NHÓM {index + 1}
-                        </Typography>
-                      </Stack>
+              {/* DANH SÁCH NHÓM */}
+              <Box
+                sx={{
+                  display: "grid",
+                  gridTemplateColumns: {
+                    xs: "minmax(0, 1fr)",
+                    sm: "repeat(auto-fill, 230px)",
+                  },
+                  justifyContent: "center",
+                  gap: 2,
+                  width: "100%",
+                  minWidth: 0,
+                }}
+              >
+                {groups.map((group, index) => {
+                  const color =
+                    groupColors[index % groupColors.length];
 
-                      <Chip
-                        size="small"
-                        label={`${group.length} HS`}
-                        sx={{
-                          fontWeight: 800,
-                          color: color.main,
-                          bgcolor: "#fff",
-                          border: `1px solid ${color.border}`,
-                        }}
-                      />
-                    </Stack>
-
-                    {/* DANH SÁCH HỌC SINH */}
-                    <Box
+                  return (
+                    <Paper
+                      key={index}
+                      elevation={0}
                       sx={{
-                        borderTop: `1px dashed ${color.border}`,
-                        pt: 1,
-                        flex: 1,
+                        p: 1.7,
+                        width: "230px",
+                        maxWidth: "100%",
                         minWidth: 0,
+                        height: "100%",
+                        minHeight: 210,
+                        boxSizing: "border-box",
+                        borderRadius: 2.5,
+                        border: `1px solid ${color.border}`,
+                        bgcolor: color.light,
+                        display: "flex",
+                        flexDirection: "column",
+                        transition: "all 0.2s ease",
+                        "&:hover": {
+                          transform: "translateY(-2px)",
+                          boxShadow:
+                            "0 5px 14px rgba(15,23,42,0.07)",
+                        },
                       }}
                     >
-                      {group.map((student, studentIndex) => (
-                        <Box
-                          key={
-                            student.maDinhDanh ||
-                            `${index}-${studentIndex}`
-                          }
-                          sx={{
-                            display: "flex",
-                            alignItems: "flex-start",
-                            gap: 1,
-                            py: 0.65,
-                            minWidth: 0,
-                          }}
+                      {/* TIÊU ĐỀ NHÓM */}
+                      <Stack
+                        direction="row"
+                        justifyContent="space-between"
+                        alignItems="center"
+                        mb={1.2}
+                        sx={{ flexShrink: 0 }}
+                      >
+                        <Stack
+                          direction="row"
+                          alignItems="center"
+                          spacing={1}
                         >
-                          <Typography
-                            fontSize={12}
-                            fontWeight={700}
-                            color={color.main}
+                          <Box
                             sx={{
-                              minWidth: 19,
+                              width: 30,
+                              height: 30,
                               flexShrink: 0,
-                              textAlign: "right",
+                              borderRadius: 2,
+                              bgcolor: color.main,
+                              color: "#fff",
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              fontWeight: 900,
+                              fontSize: 14,
                             }}
                           >
-                            {studentIndex + 1}.
-                          </Typography>
+                            {index + 1}
+                          </Box>
 
                           <Typography
-                            fontSize={13}
-                            color="#334155"
-                            fontWeight={500}
+                            fontWeight={900}
+                            color={color.main}
+                            fontSize={14}
+                          >
+                            NHÓM {index + 1}
+                          </Typography>
+                        </Stack>
+
+                        <Chip
+                          size="small"
+                          label={`${group.length} HS`}
+                          sx={{
+                            fontWeight: 800,
+                            color: color.main,
+                            bgcolor: "#fff",
+                            border: `1px solid ${color.border}`,
+                          }}
+                        />
+                      </Stack>
+
+                      {/* DANH SÁCH HỌC SINH */}
+                      <Box
+                        sx={{
+                          borderTop: `1px dashed ${color.border}`,
+                          pt: 1,
+                          flex: 1,
+                          minWidth: 0,
+                        }}
+                      >
+                        {group.map((student, studentIndex) => (
+                          <Box
+                            key={
+                              student.maDinhDanh ||
+                              `${index}-${studentIndex}`
+                            }
                             sx={{
-                              flex: 1,
+                              display: "flex",
+                              alignItems: "flex-start",
+                              gap: 1,
+                              py: 0.65,
                               minWidth: 0,
-                              lineHeight: 1.5,
-                              overflowWrap: "anywhere",
-                              wordBreak: "normal",
                             }}
                           >
-                            {getStudentName(student)}
-                          </Typography>
-                        </Box>
-                      ))}
-                    </Box>
-                  </Paper>
-                );
-              })}
-            </Box>
+                            <Typography
+                              fontSize={12}
+                              fontWeight={700}
+                              color={color.main}
+                              sx={{
+                                minWidth: 19,
+                                flexShrink: 0,
+                                textAlign: "right",
+                              }}
+                            >
+                              {studentIndex + 1}.
+                            </Typography>
 
-            {/* THÔNG BÁO */}
-            <Paper
-              elevation={0}
-              sx={{
-                mt: 1.5,
-                p: 1.3,
-                borderRadius: 2,
-                bgcolor: "#EFF6FF",
-                border: "1px solid #BFDBFE",
-              }}
-            >
-              <Typography
-                fontSize={12}
-                color="#1E40AF"
-                textAlign="center"
-                fontWeight={600}
+                            <Typography
+                              fontSize={13}
+                              color="#334155"
+                              fontWeight={500}
+                              sx={{
+                                flex: 1,
+                                minWidth: 0,
+                                lineHeight: 1.5,
+                                overflowWrap: "anywhere",
+                                wordBreak: "normal",
+                              }}
+                            >
+                              {getStudentName(student)}
+                            </Typography>
+                          </Box>
+                        ))}
+                      </Box>
+                    </Paper>
+                  );
+                })}
+              </Box>
+
+              {/* THÔNG BÁO */}
+              <Paper
+                elevation={0}
+                sx={{
+                  mt: 1.5,
+                  p: 1.3,
+                  borderRadius: 2,
+                  bgcolor: "#EFF6FF",
+                  border: "1px solid #BFDBFE",
+                }}
               >
-                <AutoAwesomeRoundedIcon
-                  sx={{
-                    fontSize: 15,
-                    verticalAlign: "middle",
-                    mr: 0.5,
-                  }}
-                />
-                Đã chia đều {students.length} học sinh thành{" "}
-                {groups.length} nhóm
-              </Typography>
-            </Paper>
-          </Box>
-        )}
+                <Typography
+                  fontSize={12}
+                  color="#1E40AF"
+                  textAlign="center"
+                  fontWeight={600}
+                >
+                  <AutoAwesomeRoundedIcon
+                    sx={{
+                      fontSize: 15,
+                      verticalAlign: "middle",
+                      mr: 0.5,
+                    }}
+                  />
+                  Đã chia đều{" "}
+                  {groups.reduce(
+                    (total, group) => total + group.length,
+                    0
+                  )}{" "}
+                  học sinh thành {groups.length} nhóm
+                </Typography>
+              </Paper>
+            </Box>
+          )}
 
-        {/* TRẠNG THÁI HỌC SINH */}
-        {loadingStudents ? (
-          <Typography
-            textAlign="center"
-            color="primary"
-            fontSize={13}
-            sx={{ mt: 2 }}
-          >
-            Đang tải danh sách học sinh...
-          </Typography>
-        ) : !students.length ? (
-          <Typography
-            textAlign="center"
-            color="text.secondary"
-            fontSize={13}
-            sx={{ mt: 2 }}
-          >
-            {selectedClass
-              ? `Chưa có danh sách học sinh lớp ${selectedClass}.`
-              : "Vui lòng chọn lớp trước khi chia nhóm."}
-          </Typography>
-        ) : null}
-      </DialogContent>
-    </Dialog>
+          {/* TRẠNG THÁI HỌC SINH */}
+          {loadingStudents ? (
+            <Typography
+              textAlign="center"
+              color="primary"
+              fontSize={13}
+              sx={{ mt: 2 }}
+            >
+              Đang tải danh sách học sinh...
+            </Typography>
+          ) : !students.length ? (
+            <Typography
+              textAlign="center"
+              color="text.secondary"
+              fontSize={13}
+              sx={{ mt: 2 }}
+            >
+              {selectedClass
+                ? `Chưa có danh sách học sinh lớp ${selectedClass}.`
+                : "Vui lòng chọn lớp trước khi chia nhóm."}
+            </Typography>
+          ) : null}
+        </DialogContent>
+      </Dialog>
+
+      {/* THÔNG BÁO LƯU / TẢI */}
+      <Snackbar
+        open={snackbar.open}
+        autoHideDuration={3000}
+        onClose={handleCloseSnackbar}
+        anchorOrigin={{
+          vertical: "bottom",
+          horizontal: "center",
+        }}
+      >
+        <Alert
+          onClose={handleCloseSnackbar}
+          severity={snackbar.severity}
+          variant="filled"
+          sx={{
+            width: "100%",
+            borderRadius: 2,
+            fontWeight: 600,
+          }}
+        >
+          {snackbar.message}
+        </Alert>
+      </Snackbar>
+    </>
   );
 }
